@@ -916,23 +916,10 @@ pub fn are_hardlinks_or_one_way_symlink_to_same_file(source: &Path, target: &Pat
 /// * `path` - A reference to the path to be checked.
 #[cfg(not(windows))]
 pub fn path_ends_with_terminator(path: &Path) -> bool {
-    #[cfg(unix)]
-    use std::os::unix::ffi::OsStrExt;
-    #[cfg(all(target_os = "wasi", target_env = "p1"))]
-    use std::os::wasi::ffi::OsStrExt;
-
-    #[cfg(all(target_os = "wasi", target_env = "p2"))]
-    return path
-        .as_os_str()
+    path.as_os_str()
         .as_encoded_bytes()
         .last()
-        .is_some_and(|&byte| byte == b'/');
-    #[cfg(not(all(target_os = "wasi", target_env = "p2")))]
-    return path
-        .as_os_str()
-        .as_bytes()
-        .last()
-        .is_some_and(|&byte| byte == b'/');
+        .is_some_and(|&byte| byte == b'/')
 }
 
 #[cfg(windows)]
@@ -955,7 +942,7 @@ pub fn path_ends_with_terminator(path: &Path) -> bool {
 ///
 /// * `bool` - Returns `true` if stdin is a directory, `false` otherwise.
 pub fn is_stdin_directory(stdin: &Stdin) -> bool {
-    #[cfg(any(unix, all(target_os = "wasi", target_env = "p2")))]
+    #[cfg(any(unix, all(target_os = "wasi", not(target_env = "p1"))))]
     {
         use mode::{S_IFDIR, S_IFMT};
         if let Ok(stat) = rustix::fs::fstat(stdin) {
