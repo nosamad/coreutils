@@ -5,8 +5,9 @@
 
 // This module contains classes and functions for dealing with the differences
 // between operating systems regarding the lossless processing of OsStr/OsString.
-// In contrast to existing crates with similar purpose, this module does not use any
-// `unsafe` features or functions.
+// In contrast to existing crates with similar purpose, this module uses no `unsafe`
+// except the WASI encoded-byte constructors, which are required because
+// `std::os::wasi::ffi` is unavailable on wasip2 and wasip3.
 // Due to a suboptimal design aspect of OsStr/OsString on windows, we need to
 // encode/decode to wide chars on windows operating system.
 // This prevents borrowing from OsStr on windows. Anyway, if optimally used,#
@@ -15,8 +16,6 @@
 use std::ffi::OsString;
 #[cfg(unix)]
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
-#[cfg(target_os = "wasi")]
-use std::os::wasi::ffi::{OsStrExt, OsStringExt};
 #[cfg(windows)]
 use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::{borrow::Cow, ffi::OsStr};
@@ -103,7 +102,7 @@ impl<'a> Convert<OsString, Cow<'a, NativeIntStr>> for NCvt {
 
         #[cfg(not(windows))]
         {
-            Cow::Owned(f.into_vec())
+            Cow::Owned(f.into_encoded_bytes())
         }
     }
 }
@@ -142,7 +141,7 @@ pub fn to_native_int_representation(input: &OsStr) -> Cow<'_, NativeIntStr> {
 
     #[cfg(not(windows))]
     {
-        Cow::Borrowed(input.as_bytes())
+        Cow::Borrowed(input.as_encoded_bytes())
     }
 }
 
@@ -153,7 +152,19 @@ pub fn from_native_int_representation(input: Cow<'_, NativeIntStr>) -> Cow<'_, O
         Cow::Owned(OsString::from_wide(&input))
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "wasi")]
+    {
+        match input {
+            // SAFETY: WASI `OsStr` values are byte strings without an encoding invariant.
+            Cow::Borrowed(borrow) => {
+                Cow::Borrowed(unsafe { OsStr::from_encoded_bytes_unchecked(borrow) })
+            }
+            // SAFETY: WASI `OsString` values are byte strings without an encoding invariant.
+            Cow::Owned(own) => Cow::Owned(unsafe { OsString::from_encoded_bytes_unchecked(own) }),
+        }
+    }
+
+    #[cfg(not(any(windows, target_os = "wasi")))]
     {
         match input {
             Cow::Borrowed(borrow) => Cow::Borrowed(OsStr::from_bytes(borrow)),
@@ -169,7 +180,13 @@ pub fn from_native_int_representation_owned(input: NativeIntString) -> OsString 
         OsString::from_wide(&input)
     }
 
-    #[cfg(not(windows))]
+    #[cfg(target_os = "wasi")]
+    {
+        // SAFETY: WASI `OsString` values are byte strings without an encoding invariant.
+        unsafe { OsString::from_encoded_bytes_unchecked(input) }
+    }
+
+    #[cfg(not(any(windows, target_os = "wasi")))]
     {
         OsString::from_vec(input)
     }
@@ -310,5 +327,23 @@ impl<'a> NativeStr<'a> {
                 slice.map(Cow::Owned)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[cfg(any(unix, target_os = "wasi"))]
+    #[test]
+    fn os_string_roundtrip_preserves_non_utf8_bytes() {
+        let source = vec![0x66, 0x6f, 0x80, 0x6f];
+
+        let owned = from_native_int_representation_owned(source.clone());
+        assert!(owned.as_os_str().to_str().is_none());
+        assert_eq!(to_native_int_representation(&owned).into_owned(), source);
+
+        let borrowed = from_native_int_representation(Cow::Borrowed(source.as_slice()));
+        assert_eq!(&*borrowed, owned.as_os_str());
     }
 }
